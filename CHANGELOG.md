@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.1 Preview
+
+- Fix website rules to match the UI's notation: `example.com` includes its
+  subdomains, `=example.com` is exact, `.ru` covers a zone, and legacy
+  `*.example.com` entries keep working. The generator previously emitted
+  `full:example.com` for a suffix and literal `full:=example.com`/`full:.ru`
+  for the other forms, so the list could not express what it displayed.
+- Synchronize shared desktop split semantics with Linux: either whitelist
+  makes the default direct, and explicit exceptions beat inclusions. Android
+  continues to delegate per-app capture to VpnService; website rules cannot
+  capture an application excluded by Android.
+- Add the same split-rule regression tests as Linux, including real HTTP
+  hostname sniffing/routing through the bundled host Xray on loopback only.
+
 ## 0.4.0
 
 - A home-screen widget (#2), 4x1 at the least and one cell high: the

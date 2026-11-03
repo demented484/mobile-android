@@ -33,6 +33,15 @@ Open-source xray-core VPN client for Android, with independent per-app and per-d
 - Quick Settings tile to toggle the VPN straight from the notification shade.
 - Runs in its own process, so the VPN survives the app being swiped away.
 
+## Website rules
+
+`example.com` covers the domain and its subdomains; `=example.com` matches only
+that host; `.ru` covers the zone. Legacy `*.example.com` entries still work.
+The website list applies only to apps captured by VpnService: it cannot pull
+an excluded app back into the VPN. Use a fresh connection when checking an edit.
+Site routing needs a visible hostname (HTTP/TLS/QUIC sniffing); bare-IP traffic
+and ECH hiding the real hostname cannot be reliably classified by domain.
+
 ## Architecture
 
 `VpnService` creates the Android TUN and passes its file descriptor directly to

@@ -1453,6 +1453,20 @@ fn build_inbounds(inbound: CaptureInbound, mtu: u32) -> Vec<Value> {
     }
 }
 
+/// Match the UI's notation: a plain name includes subdomains, a leading `=`
+/// requests an exact host. Keep accepting the legacy wildcard and zone forms.
+fn site_domain_rule(site: &str) -> String {
+    let s = site.trim();
+    if let Some(host) = s.strip_prefix('=') {
+        return format!("full:{host}");
+    }
+    let s = s
+        .strip_prefix("*.")
+        .or_else(|| s.strip_prefix('.'))
+        .unwrap_or(s);
+    format!("domain:{s}")
+}
+
 /// Routing rules. Per-app (`process`) and per-site (`domain`) split are BOTH
 /// enforced here — xray's native tun preserves each app's local socket, so the
 /// `process` matcher resolves the owning process (Linux), exactly like sing-box
@@ -1466,8 +1480,8 @@ fn build_inbounds(inbound: CaptureInbound, mtu: u32) -> Vec<Value> {
 ///   - Android: the per-app split is the VpnService's job (xray's
 ///     process matcher can't match Android packages), so the xray default is
 ///     governed by the SITES mode alone.
-///   - Desktop: both are xray rules, so the default tunnels everything unless
-///     BOTH categories are whitelists (then default direct).
+///   - Desktop: either whitelist makes the default direct. Explicit exclusions
+///     take precedence over inclusions from the other category.
 fn build_route_rules(
     split: &SplitInput,
     allow_lan: bool,
@@ -1484,14 +1498,8 @@ fn build_route_rules(
     let sites_use_proxy = sites_selective;
     let default_uses_proxy = if app_split_in_vpn_service {
         !sites_selective
-    } else if apps_selective {
-        // Selective apps mode = ONLY the listed apps use the VPN; everything else
-        // (e.g. a game that isn't in the list) stays DIRECT. The apps choice owns
-        // the default. (Previously this defaulted to "proxy" unless the sites mode
-        // was ALSO selective, so non-listed apps wrongly went through the VPN.)
-        false
     } else {
-        true
+        !(apps_selective || sites_selective)
     };
 
     let mut rules = Vec::new();
@@ -1521,16 +1529,13 @@ fn build_route_rules(
         }
     }
 
-    // 4. Per-site split. "*.example.com" -> suffix (domain:), "example.com" -> exact (full:).
+    // Per-site notation is shared with the UI (including exact and zone forms).
     let domains: Vec<String> = split
         .sites
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(|site| match site.strip_prefix("*.") {
-            Some(suffix) => format!("domain:{suffix}"),
-            None => format!("full:{site}"),
-        })
+        .map(site_domain_rule)
         .collect();
     if !domains.is_empty() {
         let mut rule = json!({ "type": "field", "domain": domains });
@@ -1539,7 +1544,17 @@ fn build_route_rules(
         } else {
             rule["outboundTag"] = json!("direct");
         }
-        rules.push(rule);
+        // Explicit exceptions win over application inclusions. Otherwise an
+        // included browser swallows every website exclusion before it is read.
+        if sites_selective {
+            rules.push(rule);
+        } else {
+            let before_apps = rules
+                .iter()
+                .position(|r| r.get("process").is_some())
+                .unwrap_or(rules.len());
+            rules.insert(before_apps, rule);
+        }
     }
 
     // 5. Keep safe non-site policy from a full provider profile. Site and app
@@ -1814,6 +1829,28 @@ pub fn generate_xray_config(
     );
     serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+fn split_test_rules(split: &SplitInput) -> Vec<Value> {
+    build_route_rules(
+        split,
+        false,
+        "tun-in",
+        AppSplitOwner::Xray,
+        &ProxyTarget::Outbound("proxy".into()),
+        &["9.9.9.9".into()],
+        &[],
+    )
+}
+
+#[cfg(test)]
+fn split_test_sniffing() -> Value {
+    build_inbounds(CaptureInbound::NativeTun, TUN_MTU)[0]["sniffing"].clone()
+}
+
+#[cfg(test)]
+#[path = "xray_split_tests.rs"]
+mod split_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2739,7 +2776,7 @@ mod tests {
         assert_eq!(site_rule["outboundTag"], "direct");
         let domains = site_rule["domain"].as_array().unwrap();
         assert!(domains.contains(&json!("domain:ru")));
-        assert!(domains.contains(&json!("full:example.com")));
+        assert!(domains.contains(&json!("domain:example.com")));
     }
 
     #[test]
